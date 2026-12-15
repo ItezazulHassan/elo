@@ -1,4 +1,4 @@
-const cacheName = 'road-1000-v5'
+const cacheName = 'road-1000-v6'
 const assets = [
   './',
   'index.html',

@@ -166,6 +166,66 @@ server.listen(0, '127.0.0.1', async () => {
       console.log(width, 'checked')
       await p.close()
     }
+    // Isolated desktop and phone sessions, using a mock of the revision RPC.
+    const devices = []
+    let serverState = { revision: 0 }
+    for (const width of [1440, 390]) {
+      const device = await b.newPage({
+        viewport: { width, height: 844 },
+        isMobile: width === 390,
+        hasTouch: width === 390,
+      })
+      devices.push(device)
+      device.on('pageerror', (err) => errors.push(err.message))
+      device.on('dialog', (d) => d.accept())
+      await device.clock.install({ time: new Date(2026, 11, 15, 12, 0) })
+      await device.route('**/*', async (route) => {
+        const request = route.request()
+        if (request.url().startsWith(origin)) return route.continue()
+        if (
+          request.url() !== 'https://example.supabase.co/rest/v1/rpc/road_sync'
+        )
+          return route.abort()
+        const { known_revision, payload } = request.postDataJSON()
+        if (payload) {
+          assert.equal(known_revision, serverState.revision)
+          serverState = { revision: known_revision + 1, data: payload }
+        }
+        return route.fulfill({
+          json:
+            payload || known_revision === serverState.revision
+              ? { revision: serverState.revision }
+              : serverState,
+          headers: { 'Access-Control-Allow-Origin': '*' },
+        })
+      })
+      device.setDefaultTimeout(4500)
+      await device.goto(origin)
+      if (width === 390) await device.locator('.more').click()
+      await device.locator('[data-do=page7]:visible').click()
+      await device.fill('[name=project]', 'https://example.supabase.co')
+      await device.fill('[name=key]', 'sb_publishable_mock')
+      await device.fill('[name=code]', 'a'.repeat(64))
+      await device.click('#pair button')
+      await device.getByText('Synced · revision 1', { exact: true }).waitFor()
+      await device.locator('nav [data-do=page0]').click()
+    }
+    const [mac, phone] = devices
+    const task = '[data-tick="minutes"]'
+    await phone.locator(task).focus()
+    await mac.locator(task).check()
+    await mac.clock.fastForward(1800)
+    await mac.getByText('Synced · revision 2', { exact: true }).waitFor()
+    await phone.clock.fastForward(16000)
+    await phone.getByText('Synced · revision 2', { exact: true }).waitFor()
+    assert.ok(await phone.locator(task).isChecked())
+    await phone.locator('[data-tick="mate-in-one"]').check()
+    await phone.clock.fastForward(1800)
+    await phone.getByText('Synced · revision 3', { exact: true }).waitFor()
+    await mac.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await mac.getByText('Synced · revision 3', { exact: true }).waitFor()
+    assert.ok(await mac.locator('[data-tick="mate-in-one"]').isChecked())
+    console.log('Passed automatic checklist sync in both directions')
     assert.deepEqual(errors, [])
   } catch (e) {
     console.error(e)

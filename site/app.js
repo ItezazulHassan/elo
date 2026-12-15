@@ -341,7 +341,7 @@ function settings() {
     section(
       'Supabase sync',
       pairing
-        ? `<p>Connected to ${esc(pairing.project)}. Changes upload automatically. Open the dashboard to check for updates.</p>
+        ? `<p>Connected to ${esc(pairing.project)}. Changes upload automatically. Updates are checked every 15 seconds while open and when you return.</p>
       ${button('Sync now', 'refreshSync', 'primary')} ${button('Load cloud copy', 'loadCloud')} ${button('Disconnect', 'disconnect')}`
         : `<p>Optional. For the provisioned elo project, use the same details from your private pairing file on both devices. Anyone with these details can read and change your progress.</p>
       <form id="pair" autocomplete="off">
@@ -827,10 +827,18 @@ async function startDashboard() {
       .catch(() => console.warn('Refresh unavailable'))
   }
 }
-globalThis.addEventListener?.('online', () => syncNow())
+// Visibility alone misses a second device that stays open or resumes from iOS's page cache.
+if (typeof window !== 'undefined') {
+  window.setInterval(checkForUpdates, 15000)
+  window.addEventListener('focus', checkForUpdates)
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) checkForUpdates()
+  })
+  window.addEventListener('online', checkForUpdates)
+}
 let lastDay = today()
 document.addEventListener?.('visibilitychange', () => {
-  if (!document.hidden) syncNow()
+  if (!document.hidden) checkForUpdates()
   else if (pairing?.dirty) syncNow()
   if (!document.hidden && lastDay !== today() && !dialog.open) {
     lastDay = today()

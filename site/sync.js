@@ -1,3 +1,21 @@
+// PostgreSQL JSONB returns keys in a different order. A refresh of identical
+// Chess.com records must not create a new cloud revision or a false conflict.
+function sameData(a, b) {
+  if (a === b) return true
+  if (
+    !a ||
+    !b ||
+    typeof a !== 'object' ||
+    typeof b !== 'object' ||
+    Array.isArray(a) !== Array.isArray(b)
+  )
+    return false
+  const keys = Object.keys(a)
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((k) => Object.hasOwn(b, k) && sameData(a[k], b[k]))
+  )
+}
 let importId = 0
 async function chessImport(user) {
   const id = ++importId,
@@ -55,12 +73,7 @@ async function chessImport(user) {
   if (state !== original || id !== importId) return
   restore({ ...state, ...patch })
   if (failures.length) syncStatus('Partial Chess.com update. Retry in Games.')
-  if (
-    Object.keys(patch).every(
-      (k) => JSON.stringify(state[k]) === JSON.stringify(patch[k]),
-    )
-  )
-    return
+  if (Object.keys(patch).every((k) => sameData(state[k], patch[k]))) return
   Object.assign(state, patch)
   save()
 }
@@ -99,26 +112,43 @@ async function rpc(config, revision, payload = null) {
     'Sync failed. Check your connection, project settings and pairing code.',
   )
   const result = await res.json()
-  check(
-    !result.conflict,
-    'Newer cloud copy. Export a backup before loading it in Settings.',
-  )
+  if (result.conflict)
+    throw Object.assign(
+      new Error(
+        'Newer cloud copy. Export a backup before loading it in Settings.',
+      ),
+      { conflict: true },
+    )
   check(Number.isSafeInteger(result.revision), 'Invalid sync response.')
   return result
 }
 function queueSync() {
   clearTimeout(pendingTimer)
   syncStatus('Changes saved locally · sync pending')
-  pendingTimer = setTimeout(() => syncNow(), 1400)
+  pendingTimer = setTimeout(() => {
+    pendingTimer = null
+    syncNow()
+  }, 1400)
 }
 function editing() {
-  return dialog.open || document.activeElement?.matches('input,textarea,select')
+  return (
+    dialog.open ||
+    document.activeElement?.matches(
+      'textarea, input:not([type=checkbox]):not([type=file]), form select',
+    )
+  )
+}
+function checkForUpdates() {
+  if (document.hidden || navigator.onLine === false || !pairing || busy) return
+  if (pairing.dirty && (pendingTimer || pairing.conflict)) return
+  return syncNow('auto')
 }
 async function syncNow(mode = 'auto', config = pairing) {
   if (!config || busy || (mode === 'auto' && !config.dirty && editing())) return
   busy = true
   clearTimeout(pendingTimer)
-  syncStatus('Syncing…')
+  pendingTimer = null
+  if (mode !== 'auto' || config.dirty || !statusText) syncStatus('Syncing…')
   const before = JSON.stringify(state)
   const connecting = mode === 'connect',
     forceRead = connecting || mode === 'load'
@@ -129,7 +159,12 @@ async function syncNow(mode = 'auto', config = pairing) {
       forceRead ? -1 : config.revision,
       writing ? state : null,
     )
-    if (!writing && (forceRead || result.revision !== config.revision)) {
+    // An unchanged poll must never clear pending edits or rewrite browser storage.
+    if (!writing && !forceRead && result.revision === config.revision) {
+      if (!config.dirty) syncStatus('Synced · revision ' + config.revision)
+      return
+    }
+    if (!writing) {
       check(
         before === JSON.stringify(state) && !dialog.open,
         'Local edits detected. Try sync again.',
@@ -155,24 +190,34 @@ async function syncNow(mode = 'auto', config = pairing) {
           )
         )
           return
+        const selected = incoming.plans.findIndex(
+          (plan) => plan.id === p.id && plan.start === p.start,
+        )
         state = incoming
-        selectCurrent()
+        if (!forceRead && selected >= 0 && state.plans[selected].days[i])
+          w = selected
+        else selectCurrent()
       }
     }
     pairing = {
       ...config,
       revision: result.revision,
-      dirty: writing && before !== JSON.stringify(state),
+      dirty:
+        (writing || (connecting && !result.data)) &&
+        before !== JSON.stringify(state),
+      conflict: false,
     }
     persist()
     syncStatus('Synced · revision ' + pairing.revision)
     if (forceRead || (!writing && result.data)) render()
     if (pairing.dirty) queueSync()
   } catch (err) {
+    if (err.conflict && config === pairing) config.conflict = true
     syncStatus(err.message)
     if (mode !== 'auto') alert(err.message)
   } finally {
     busy = false
+    if (!writing && pairing?.dirty && !pairing.conflict && !pendingTimer) queueSync()
     if (statusText === 'Syncing…') syncStatus('Sync canceled')
   }
 }

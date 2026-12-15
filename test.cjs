@@ -176,6 +176,8 @@ const test = async function () {
   assert.equal(ratingHistory(state)[0][1], 360)
   for (page = 0; page < 8; page++) render()
   assert.doesNotMatch(settings(), /email|sign in/i)
+  assert.ok(sameData({a:1,b:2},{b:2,a:1}))
+  assert.ok(!sameData({a:1,b:2},{b:3,a:1}))
   const cfg = {
     project: 'https://example.supabase.co',
     key: 'sb_publishable_mock',
@@ -217,6 +219,18 @@ const test = async function () {
   pairing = null
   await syncNow('connect', cfg)
   assert.equal(state.logs[p.start].games, 3)
+  const originalFetch=fetch
+  fetch=async (...args)=>{
+    const result=await originalFetch(...args)
+    state.logs[p.start].minutes=18
+    save()
+    return result
+  }
+  await checkForUpdates()
+  assert.equal(pairing.dirty,true)
+  fetch=originalFetch
+  await syncNow()
+  assert.equal(remote.data.logs[p.start].minutes,18)
   remote.data.logs[p.start].games = 4
   remote.revision++
   await syncNow()
